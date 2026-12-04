@@ -441,7 +441,8 @@ def _from_grid_vals(vals, o):
     # Vector-valued grid values give 2 plots (one per component), except for a vector field plot
     one_plot = ndim == 3 or o['plot_type'] == 'vector_field'
     arrays = [vals] if one_plot else list(vals)
-    return arrays, ['plain'] * len(arrays), o['xx'], o['yy']
+    kinds  = ['plain'] if one_plot else ['x', 'y']     # so names= gives x(..) and y(..) for them too
+    return arrays, kinds, o['xx'], o['yy']
 
 # ------------------------------------------------------------------------------
 
@@ -534,6 +535,68 @@ def _prepare(fun, global_opts, cache):
     )
 
 
+def _resolve_titles(titles, names, prepared, h5_field_names=None):
+    """
+    One title (or None) per plot, from titles and names. See plot_2d.
+    Counts that do not match give no titles at all (with a warning), never a partial list.
+    h5_field_names: the field names of an h5 file, used when names='auto' (plot_2d_time only).
+    """
+    n_funs  = len(prepared)
+    n_plots = sum(len(p.arrays) for p in prepared)
+    no_titles = [None] * n_plots
+
+    if isinstance(titles, str) and titles != 'auto':
+        titles = (titles,)                                  # one manual title
+    if isinstance(names, str) and names != 'auto':
+        names = (names,)
+    if titles is None or titles == () or titles == []:      # nothing given behaves like 'auto'
+        titles = 'auto'
+
+    def strings(x, what):
+        if x == 'auto' or x is None:
+            return
+        if not isinstance(x, (list, tuple)) or not all(isinstance(s, str) for s in x):
+            raise TypeError(f"{what} must be 'auto' or strings, got {x!r}.")
+    strings(titles, 'titles')
+    strings(names, 'names')
+
+    if names == 'auto':
+        if h5_field_names:
+            names = tuple(h5_field_names)
+        else:
+            warnings.warn("names='auto' only works for plot_2d_time with an h5 file, where the field names are known. No titles are used.")
+            names = None
+    no_names = names is None or names == () or names == []
+
+    # Both given: they contradict each other, names wins
+    if titles != 'auto' and not no_names:
+        warnings.warn("titles and names are both given, which contradict each other: titles is ignored and the titles are made from names.")
+        titles = 'auto'
+
+    if titles == 'auto':
+        if no_names:
+            return no_titles
+        if len(names) == n_funs:                            # ||E||, x(E), y(E), the name itself otherwise
+            return [_decorate_title(name, kind) for name, p in zip(names, prepared) for kind in p.kinds]
+        warnings.warn(f'{len(names)} name{"" if len(names) == 1 else "s"} for {n_funs} functions: the numbers do not match, so no titles are used. Pass one name per function.')
+        return no_titles
+
+    if len(titles) == n_plots:                              # manual titles, one per plot, used as given
+        if any(len(p.arrays) > 1 for p in prepared):
+            parts, i = [], 0
+            for n, p in enumerate(prepared, 1):
+                k = len(p.arrays)
+                parts.append(f"function {n}: {', '.join(titles[i:i + k])}")
+                i += k
+            print('info: titles are assigned per plot in this order: ' + ' | '.join(parts)
+                  + ". Tip: names=(...) with titles='auto' makes these titles automatically (||name|| for the magnitude, x(name) and y(name) for the components).")
+        return list(titles)
+
+    warnings.warn(f'{len(titles)} title{"" if len(titles) == 1 else "s"} for {n_plots} plots ({n_funs} functions): the numbers do not match, so no titles are used. '
+                  "Pass one title per plot, or one name per function with titles='auto'.")
+    return no_titles
+
+
 def _decorate_title(title, kind):
     """Title of one plot, made from the title of its function: ||E|| for the magnitude, x(E) and y(E) for components, otherwise the title itself."""
     if title is None or kind == 'plain':
@@ -556,7 +619,7 @@ def _choose_layout(n_plots, layout=None):
 # ------------------------------------------------------------------------------
 
 
-def plot_2d(funs, titles=None, suptitle=None, xx=None, yy=None,
+def plot_2d(funs, titles='auto', names=None, suptitle=None, xx=None, yy=None,
         plot_type='contourf', components=None, magnitude=False,
         N_vis=(100,100),
         plot_spline_grid=False, spline_grid=None, plot_patch_boundaries=False, patch_boundaries=None,
@@ -585,11 +648,18 @@ def plot_2d(funs, titles=None, suptitle=None, xx=None, yy=None,
             possibly with additional keys corresponding to plot settings overwriting the global plot settings passed to this function,
         or a list or tuple of the above.
 
-    titles : list | tuple | None
-        (optional) list of strings (titles). Either one per plot (used as they are), in the order of the plots: 
-        for each entry of funs, the magnitude plot first (if magnitude), then its component plot(s).
-        Or, if there are more plots than entries of funs, one per entry of funs. The titles of its plots are then made from it: 
-        ||E|| for the magnitude of a vector-valued function, x(E) and y(E) for its components. All other plots (scalar values, vector field) keep the title as it is.
+    titles : 'auto' | list | tuple
+        'auto' (default, also titles=None): the titles are made from names, or there are none if names is not given.
+        Otherwise one string per plot, used as given, in the order of the plots: for each entry of funs, the magnitude plot
+        first (if magnitude), then its component plot(s). Any other number of titles gives no titles at all (with a warning).
+        A plot whose title is the word auto needs titles=('auto',).
+
+    names : 'auto' | list | tuple | None
+        Names of the entries of funs, one per entry. With titles='auto' they become the titles:
+        ||E|| for the magnitude of a vector-valued function, x(E) and y(E) for its components, the name itself otherwise.
+        Any other number of names gives no titles at all (with a warning).
+        'auto' uses the field names of the h5 file (plot_2d_time only); anywhere else it warns and gives no titles.
+        Ignored (with a warning) when titles is not 'auto': the two contradict each other, and names wins.
 
     suptitle : str | None
         Suptitle of the Figure.
@@ -699,7 +769,7 @@ def plot_2d(funs, titles=None, suptitle=None, xx=None, yy=None,
     patch_boundaries_linewidth = kwargs.get('patch_boundaries_linewidth', 2).
     
     """
-    return _plot_2d(funs, titles=titles, suptitle=suptitle, xx=xx, yy=yy, 
+    return _plot_2d(funs, titles=titles, names=names, suptitle=suptitle, xx=xx, yy=yy, 
                     plot_type=plot_type, components=components, magnitude=magnitude, N_vis=N_vis,
                     plot_spline_grid=plot_spline_grid, spline_grid=spline_grid, 
                     plot_patch_boundaries=plot_patch_boundaries, patch_boundaries=patch_boundaries,
@@ -707,8 +777,8 @@ def plot_2d(funs, titles=None, suptitle=None, xx=None, yy=None,
                     **kwargs)
 
 
-def _plot_2d(funs, titles=None, suptitle=None, layout=None, show_plot=True, filename=None, fig=None, scales=None,
-             prepare_only=False, cache=None, **options):
+def _plot_2d(funs, titles='auto', names=None, suptitle=None, layout=None, show_plot=True, filename=None, fig=None, scales=None,
+             prepare_only=False, cache=None, resolved_titles=None, **options):
     """
     The work of plot_2d, with the additional arguments used by plot_2d_time.
     The options of plot_2d not listed here (plot_type, N_vis, xx, ...) are passed as options.
@@ -727,10 +797,7 @@ def _plot_2d(funs, titles=None, suptitle=None, layout=None, show_plot=True, file
                    **options}
     kwargs = options
 
-    if isinstance(titles, str):
-        titles = (titles, )
-
-    # A single FemField, dict or grid data is turned into a tuple with one entry (and so is a single title).
+    # A single FemField, dict or grid data is turned into a tuple with one entry. A single title is handled in _resolve_titles.
     if isinstance(funs, (FemField, dict)) or (isinstance(funs, (list, tuple)) and _is_grid_data(funs)):
         funs = (funs, )
     elif not isinstance(funs, (list, tuple)):
@@ -744,17 +811,8 @@ def _plot_2d(funs, titles=None, suptitle=None, layout=None, show_plot=True, file
     n_plots  = sum(len(p.arrays) for p in prepared)
     layout   = _choose_layout(n_plots, layout)
 
-    # Titles: either one per plot (used as they are), or, if there are more plots than entries of funs, 
-    # one per entry of funs, from which the titles of its plots are made: ||E||, x(E), y(E), the title itself otherwise.
-    plot_titles = [None] * n_plots
-    if titles is not None:
-        if len(titles) == len(prepared) and n_plots > len(prepared):
-            plot_titles = [_decorate_title(t, kind) for t, p in zip(titles, prepared) for kind in p.kinds]
-        else:
-            if len(titles) != n_plots:
-                warnings.warn(f'{len(titles)} titles for {n_plots} plots ({len(prepared)} functions): '
-                              'pass one title per plot or one per function. Missing titles are left empty, extra ones are ignored.')
-            plot_titles = [*titles[:n_plots], *[None] * (n_plots - len(titles))]
+    # resolved_titles: plot_2d_time decides the titles once (so the warnings appear once, not once per frame)
+    plot_titles = _resolve_titles(titles, names, prepared) if resolved_titles is None else resolved_titles
 
     # Figure
     if fig is None:
@@ -820,7 +878,7 @@ def _h5_frames(f, domain, fields):
         ppm.load_snapshot(int(snapshots[i].split('_')[1]), *names)
         return [ppm.fields[x] if isinstance(x, str) else {**x, 'fem_field': ppm.fields[x['fem_field']]} for x in fields]
 
-    return get_frame, len(snapshots), [f[s].attrs['t'] for s in snapshots]
+    return get_frame, len(snapshots), [f[s].attrs['t'] for s in snapshots], tuple(names)
 
 
 def _plot_values(arr, style):
@@ -858,7 +916,8 @@ def _to_palette(rgb, palette):
     return image
 
 
-def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain=None, fields=None, suptitles=None, fps=10, N_vis=(20, 20), **kwargs):
+def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain=None, fields=None, suptitles=None, fps=10, N_vis=(20, 20),
+                 titles='auto', names=None, **kwargs):
     """
     Save an animated GIF of plot_2d over time, or a folder of PNGs (one per frame). 
     Nothing is shown, the frames are drawn one at a time.
@@ -898,6 +957,10 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
         One Figure title per time step, e.g. the simulation time. Overwrites suptitle.
         For an h5py.File the simulation time is used if None.
 
+    titles, names
+        As in plot_2d. Decided once, from the first frame, and then used for every frame.
+        names='auto' uses the field names of the h5 file.
+
     fps : float
         Speed of the GIF in frames per second.
 
@@ -905,7 +968,7 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
         of two ints. Number of plotting points per patch and direction, see plot_2d. Low by default to keep the GIF small.
 
     **kwargs : dict
-        Passed on to plot_2d (titles, plot_type, xx, yy, ...). 
+        Passed on to plot_2d (plot_type, xx, yy, ...). 
         vmin and vmax passed here or in a dictionary of a frame overwrite the value range found over all frames.
 
     Returns
@@ -915,7 +978,8 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
     """
     if isinstance(frames, (str, os.PathLike)):          # path to a fields file: open it here, and close it afterwards
         with h5py.File(frames, 'r') as f:
-            return plot_2d_time(f, filedirname, format, domain=domain, fields=fields, suptitles=suptitles, fps=fps, N_vis=N_vis, **kwargs)
+            return plot_2d_time(f, filedirname, format, domain=domain, fields=fields, suptitles=suptitles, fps=fps, N_vis=N_vis,
+                                 titles=titles, names=names, **kwargs)
 
     if format not in ('gif', 'png'):
         raise ValueError(f"format must be 'gif' or 'png', got {format!r}.")
@@ -928,18 +992,19 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
         os.makedirs(path, exist_ok=True)
 
     if isinstance(frames, h5py.File):
-        get_frame, n_frames, times = _h5_frames(frames, domain, fields)
+        get_frame, n_frames, times, h5_names = _h5_frames(frames, domain, fields)
         if suptitles is None:
             suptitles = [f't = {t:.3g}' for t in times]
     else:
-        get_frame, n_frames = frames.__getitem__, len(frames)
+        get_frame, n_frames, h5_names = frames.__getitem__, len(frames), None
 
     # First pass: evaluate every frame (one at a time) and keep track of the value range of every plot over all frames.
     # The grid and the lines are the same in every frame, they are only computed once (cache).
     kwargs['N_vis']   = N_vis
-    cache, vmin, vmax, samples = {}, None, None, None
+    cache, vmin, vmax, samples, first = {}, None, None, None, None
     for i in range(n_frames):
         prepared = _plot_2d(get_frame(i), prepare_only=True, cache=cache, **kwargs)
+        first    = prepared if first is None else first
         plots    = [(arr, p.style) for p in prepared for arr in p.arrays]
         values   = [_plot_values(arr, style) for arr, style in plots]
         lo, hi   = np.array([(v.min(), v.max()) for v in values]).T
@@ -948,6 +1013,8 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
         vmax     = hi if vmax is None else np.maximum(vmax, hi)
         samples  = some if samples is None else [np.concatenate(s) for s in zip(samples, some)]
     scales = [_fixed_scales(style, a, b, s) for (_, style), a, b, s in zip(plots, vmin, vmax, samples)]
+    # Once for all frames: the warnings and the info about the titles appear once, not once per frame
+    plot_titles = _resolve_titles(titles, names, first, h5_names)
 
     # Second pass: draw every frame into the same Figure. 
     # PNGs are saved right away. For a GIF, the frame is kept as a 256-color image; all frames use the palette
@@ -956,7 +1023,7 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
     for i in range(n_frames):
         if suptitles is not None:
             kwargs['suptitle'] = suptitles[i]
-        fig = _plot_2d(get_frame(i), cache=cache, fig=fig, scales=scales, show_plot=False, **kwargs)
+        fig = _plot_2d(get_frame(i), cache=cache, fig=fig, scales=scales, show_plot=False, resolved_titles=plot_titles, **kwargs)
         if not as_gif:
             fig.savefig(os.path.join(path, f'{i}.png'))
             continue

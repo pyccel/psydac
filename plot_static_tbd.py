@@ -81,7 +81,7 @@ B_vals = pu.get_grid_vals(B, etas, list(mappings.values()))
 
 if input("check titles, magnitude and components: ") == "y":
     pu.plot_2d(
-        (E, B), titles=("E", "B"),
+        (E, B), names=("E", "B"),
         components=True, magnitude=True, show_plot=True
     )
 
@@ -106,10 +106,10 @@ if input("check more titles than functions: ") == "y":
 #* logical=True => plot over the logical domain (eta1, eta2) instead of the physical one
 if input("check logical domain: ") == "y":
     # raw values, no push-forward: E gives its logical components, B is not divided by det(J)
-    pu.plot_2d((E, B), titles=("E", "B"), components=True, logical=True, show_plot=True)
+    pu.plot_2d((E, B), names=("E", "B"), components=True, logical=True, show_plot=True)
 
     # per function: E logical, B physical; the lines are drawn over the matching domain
-    pu.plot_2d(({"fem_field": E, "logical": True}, B), titles=("E", "B"), components=True,
+    pu.plot_2d(({"fem_field": E, "logical": True}, B), names=("E", "B"), components=True,
                plot_patch_boundaries=True, show_plot=True)
 
 
@@ -117,15 +117,15 @@ if input("check logical domain: ") == "y":
 if input("check logical domain with multiple patches: ") == "y":
     # no multipatch simulation file exists, so E and B have random coefficients (see multipatch_fields_tbd.py)
     E_mp, B_mp = _load_local("multipatch_fields_tbd", folder=()).random_multipatch_fields()[0]
-    pu.plot_2d((E_mp, B_mp), titles=("E", "B"), components=True, plot_patch_boundaries=True, show_plot=True)                 # physical
-    pu.plot_2d((E_mp, B_mp), titles=("E", "B"), components=True, plot_patch_boundaries=True, logical=True, show_plot=True)   # logical
+    pu.plot_2d((E_mp, B_mp), names=("E", "B"), components=True, plot_patch_boundaries=True, show_plot=True)                 # physical
+    pu.plot_2d((E_mp, B_mp), names=("E", "B"), components=True, plot_patch_boundaries=True, logical=True, show_plot=True)   # logical
 
 
 
 #* color_scale: 'auto' | 'linear' ('uniform') | 'log' | 'symlog'; auto chooses linear, log (all values > 0) or symlog by how evenly the values use the colors
 if input("check color_scale: ") == "y":
     for scale in ("auto", "linear", "log", "symlog"):   # 'log' warns and uses 'symlog', because E and B have values <= 0
-        pu.plot_2d((E, B), titles=(f"{scale}: E", f"{scale}: B"), components=True, color_scale=scale, show_plot=True)
+        pu.plot_2d((E, B), titles=(f"x(E), {scale}", f"y(E), {scale}", f"B, {scale}"), components=True, color_scale=scale, show_plot=True)
 
     # linthresh: linear range around 0 of symlog (default: median of the nonzero |values|)
     pu.plot_2d(B, titles="B, symlog, linthresh=1", color_scale="symlog", linthresh=1, show_plot=True)
@@ -133,5 +133,23 @@ if input("check color_scale: ") == "y":
     # the scale also applies to the contour lines and the colored vector field
     pu.plot_2d(B, color_scale="symlog", contour=True, show_plot=True)
     pu.plot_2d(E, plot_type="vector_field", vf_color="magnitude", contourf=True, color_scale="auto", show_plot=True)
+
+
+
+#* titles='auto' (default) with names, or manual titles (one per plot). A count that does not match gives no titles, with a warning.
+if input("check titles and names: ") == "y":
+    pu.plot_2d((E, B), components=True, show_plot=True)                                                     # auto, no names: no titles
+    print("\n\n")
+    pu.plot_2d((E, B), names=("E", "B"), components=True, magnitude=True, show_plot=True)                   # ||E||, x(E), y(E), B
+    print("\n\n")
+    pu.plot_2d((E, B), names=("E",), components=True, show_plot=True)                                       # wrong number of names: warning, no titles
+    print("\n\n")
+    pu.plot_2d((E, B), titles=("Ex", "Ey", "B"), components=True, show_plot=True)                           # one per plot: used as given
+    print("\n\n")
+    pu.plot_2d((E, B), titles=("E", "B"), components=True, show_plot=True)                                  # count does not match: warning, no titles
+    print("\n\n")
+    pu.plot_2d((E, B), titles=("a", "b", "c"), names=("E", "B"), components=True, show_plot=True)           # both given: warning, names win
+    print("\n\n")
+    pu.plot_2d((E, B), names="auto", show_plot=True)                                                        # 'auto' only works for plot_2d_time: warning, no titles
 
 
