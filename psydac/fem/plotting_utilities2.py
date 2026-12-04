@@ -157,20 +157,39 @@ def get_grid_vals(u, etas, mappings_list=None, space_kind=None):
 
 # ------------------------------------------------------------------------------
 
+def _logical_layout(mappings):
+    """(shift, (eta1_min, eta2_min), (eta1_max, eta2_max)) per patch: in the logical plot the patches are placed next to each other along eta1."""
+    layout, pos = [], 0.
+    for D in mappings:
+        lo, hi = D.min_coords, D.max_coords
+        layout.append((pos - lo[0], lo, hi))
+        pos += 1.1 * (hi[0] - lo[0])                    # the next patch starts after this one plus a gap of 10% of its width
+    return layout
+
+
+def _mark_logical_patches(ax, layout):
+    """Logical plot of several patches: each patch gets its own eta1 ticks at its start and end (the real values, not the shifted ones)
+    and lines at its left and right end, a bit longer than the patch."""
+    xlim, ylim    = ax.get_xlim(), ax.get_ylim()
+    ticks, labels = [], []
+    for shift, lo, hi in layout:
+        margin = 0.06 * (hi[1] - lo[1])
+        for eta in (lo[0], hi[0]):
+            ticks.append(eta + shift)
+            labels.append(f'{eta:g}')
+            ax.plot([eta + shift] * 2, [lo[1] - margin, hi[1] + margin], color='gray', linestyle='--', linewidth=1, clip_on=False)
+    ax.set_xticks(ticks, labels)
+    for i, label in enumerate(ax.get_xticklabels()):    # start label to the right of its tick, end label to the left: they stay inside their own patch
+        label.set_horizontalalignment('left' if i % 2 == 0 else 'right')
+    ax.set_xlim(xlim); ax.set_ylim(ylim)                # the extra lines must not change the view
+
+
 def _callable_mappings(mappings, logical=False):
     """The mappings as functions (eta1, eta2) -> (x, y), or the identity if logical (plots over the logical domain).
-    If the logical domains of the patches overlap (e.g. all are the unit square), the patches are shifted next to each other in eta1."""
+    In the logical plot the patches are always placed next to each other along eta1, see _logical_layout."""
     if not logical:
         return [M.get_callable_mapping() for M in mappings.values()]
-
-    boxes = [(D.min_coords, D.max_coords) for D in mappings]
-    overlap = any(all(a[0][i] < b[1][i] and b[0][i] < a[1][i] for i in range(2))
-                  for n, a in enumerate(boxes) for b in boxes[n + 1:])
-    shifts, pos = [], 0.
-    for lo, hi in boxes:
-        shifts.append(pos - lo[0] if overlap else 0.)
-        pos += 1.1 * (hi[0] - lo[0])                    # next patch: patch width plus a gap of 10%
-    return [lambda e1, e2, s=s: (e1 + s, e2) for s in shifts]
+    return [lambda e1, e2, s=s: (e1 + s, e2) for s, _, _ in _logical_layout(mappings)]
 
 
 def get_plotting_grid(mappings, N, centered_nodes=False, logical=False):
@@ -444,7 +463,7 @@ _KNOWN_OPTIONS = {
     'plot_spline_grid', 'spline_grid', 'plot_patch_boundaries', 'patch_boundaries', 'logical',
     'figsize', 'suptitle_size', 'tight_layout',
     # fill_axes
-    'title_size', 'save_vals', 'index', 'vmin', 'vmax', 'color_scale',
+    'title_size', 'save_vals', 'index', 'vmin', 'vmax', 'color_scale', 'linthresh',
     'contourf_levels', 'contourf_zorder', 'contourf_extend',
     'spline_grid_color', 'spline_grid_linewidth', 'patch_boundaries_color', 'patch_boundaries_linewidth',
     'rasterization_zorder', 'rastarization_zorder',
@@ -487,7 +506,12 @@ def _prepare(fun, global_opts, cache):
 
     # Only FemFields can be plotted over the logical domain (grid values come with their own xx, yy)
     logical = bool(o['logical']) and kind == 'fem_field'
-    labels  = {'xlabel': r'$\eta_1$', 'ylabel': r'$\eta_2$'} if logical else {}
+    defaults = {}
+    if logical:
+        mappings = data.space.symbolic_space.domain.mappings
+        defaults = {'xlabel': r'$\eta_1$', 'ylabel': r'$\eta_2$'}
+        if len(mappings) > 1:
+            defaults['logical_layout'] = _logical_layout(mappings)      # for the ticks and end lines of the patches
 
     if kind == 'fem_field':
         arrays, kinds, xx, yy = _from_fem_field(data, o, cache)
@@ -506,7 +530,7 @@ def _prepare(fun, global_opts, cache):
         yy               = yy,
         spline_grid      = _patch_lines(spline_source,   o['plot_spline_grid'],      get_patch_knots_gridlines,    o['N_lines'], cache, logical),
         patch_boundaries = _patch_lines(boundary_source, o['plot_patch_boundaries'], get_patch_boundary_gridlines, o['N_lines'], cache, logical),
-        style            = {**labels, **{k: v for k, v in o.items() if k not in _PLOT2D_ONLY}},
+        style            = {**defaults, **{k: v for k, v in o.items() if k not in _PLOT2D_ONLY}},
     )
 
 
@@ -598,8 +622,8 @@ def plot_2d(funs, titles=None, suptitle=None, xx=None, yy=None,
         (axes eta_1, eta_2) instead of the physical one: no mapping, no push-forward. The values are the raw ones:
         hcurl/hdiv vector fields give their logical components (not x and y components), l2 values are not divided by the Jacobian determinant.
         The spline grid and the patch boundaries are drawn over the logical domain as well. Ignored for grid values.
-        If the logical domains of the patches overlap (e.g. all are the unit square), they are placed next to each other along eta_1 (with a gap),
-        so the eta_1 axis values of the later patches are shifted.
+        The patches are always placed next to each other along eta_1 (with a gap). Each patch gets its own eta_1 ticks
+        (its real start and end values) and dashed lines at its ends, a bit longer than the patch.
 
     plot_spline_grid : bool | tuple | list
         If True, the spline cells are visualized (on all patches) using line plots. 
@@ -799,25 +823,24 @@ def _h5_frames(f, domain, fields):
     return get_frame, len(snapshots), [f[s].attrs['t'] for s in snapshots]
 
 
-def _value_range(arr, style):
-    """(min, max) of the values of one plot, of the magnitude for a vector field plot.
-    For color_scale='log' the min is the smallest positive value (values <= 0 cannot be shown)."""
-    vals   = [np.hypot(a, b) for a, b in zip(*arr)] if style['plot_type'] == 'vector_field' else arr
-    values = np.concatenate([np.ravel(v) for v in vals])
-    if style.get('color_scale', 'linear') == 'log' and np.any(values > 0):
-        return np.min(values[values > 0]), np.max(values)
-    return np.min(values), np.max(values)
+def _plot_values(arr, style):
+    """All values of one plot as a flat array, the magnitude for a vector field plot."""
+    vals = [np.hypot(a, b) for a, b in zip(*arr)] if style['plot_type'] == 'vector_field' else arr
+    return np.concatenate([np.ravel(v) for v in vals])
 
 
-def _fixed_scales(style, vmin, vmax):
-    """Settings that keep every scale of one plot the same in all frames. Settings passed by the user win."""
+def _fixed_scales(style, vmin, vmax, sample):
+    """Settings that keep every scale of one plot the same in all frames. Settings passed by the user win.
+    sample: some of the values of all frames, from which color_scale='auto' decides."""
     vmin = style.get('vmin', vmin)
     vmax = style.get('vmax', vmax)
     if vmax <= vmin:
         vmax = vmin + 1e-12     # contour levels must be increasing, even for a constant function
-    opts = {'vmin': vmin, 'vmax': vmax}
+    scale, linthresh = _resolve_scale(sample, style.get('color_scale', 'linear'))
+    norm = _make_norm(scale, vmin, vmax, style.get('linthresh', linthresh))
+    opts = {'vmin': vmin, 'vmax': vmax, 'color_scale': scale, 'linthresh': style.get('linthresh', linthresh)}
     for key, n in (('contourf_levels', 50), ('contour_levels', 10)):
-        opts[key] = _shared_levels(style.get(key, n), vmin, vmax, style.get('color_scale', 'linear'))
+        opts[key] = _shared_levels(style.get(key, n), norm)
     if style['plot_type'] == 'vector_field' and 'scale' not in style:
         opts['scale'] = style.get('amp_factor', 10) * vmax
     return opts
@@ -914,14 +937,17 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
     # First pass: evaluate every frame (one at a time) and keep track of the value range of every plot over all frames.
     # The grid and the lines are the same in every frame, they are only computed once (cache).
     kwargs['N_vis']   = N_vis
-    cache, vmin, vmax = {}, None, None
+    cache, vmin, vmax, samples = {}, None, None, None
     for i in range(n_frames):
         prepared = _plot_2d(get_frame(i), prepare_only=True, cache=cache, **kwargs)
         plots    = [(arr, p.style) for p in prepared for arr in p.arrays]
-        lo, hi   = np.array([_value_range(arr, style) for arr, style in plots]).T
+        values   = [_plot_values(arr, style) for arr, style in plots]
+        lo, hi   = np.array([(v.min(), v.max()) for v in values]).T
+        some     = [v[::max(1, v.size // 2000)] for v in values]        # about 2000 values per plot and frame decide color_scale='auto'
         vmin     = lo if vmin is None else np.minimum(vmin, lo)
         vmax     = hi if vmax is None else np.maximum(vmax, hi)
-    scales = [_fixed_scales(style, a, b) for (_, style), a, b in zip(plots, vmin, vmax)]
+        samples  = some if samples is None else [np.concatenate(s) for s in zip(samples, some)]
+    scales = [_fixed_scales(style, a, b, s) for (_, style), a, b, s in zip(plots, vmin, vmax, samples)]
 
     # Second pass: draw every frame into the same Figure. 
     # PNGs are saved right away. For a GIF, the frame is kept as a 256-color image; all frames use the palette
@@ -952,42 +978,73 @@ def plot_2d_time(frames, filedirname, format:Literal['gif', 'png']='gif', domain
 def _color_norm(vals, kwargs):
     """
     One color norm for all patches (essential to guarantee continuous colors along patch interfaces).
-    color_scale 'linear' (default) or 'log'. For 'log', values <= 0 cannot be shown.
+    The scale is color_scale (see _resolve_scale), linthresh is the linear range around 0 of the 'symlog' scale.
     Returns (norm, vmin, vmax).
     """
-    color_scale = kwargs.get('color_scale', 'linear')
-    if color_scale not in ('linear', 'log'):
-        raise ValueError(f"color_scale must be 'linear' or 'log', got {color_scale!r}.")
-    values = np.concatenate([np.ravel(v) for v in vals])
-
-    if color_scale == 'log':
-        positive = values[values > 0]
-        if positive.size == 0:
-            raise ValueError("color_scale='log' requires positive values.")
-        if positive.size < values.size and 'vmin' not in kwargs:
-            warnings.warn("color_scale='log': values <= 0 cannot be shown.")
-        vmin = kwargs.get('vmin', np.min(positive))
-        vmax = kwargs.get('vmax', np.max(positive))
-        return colors.LogNorm(vmin=vmin, vmax=vmax), vmin, vmax
-
+    values           = np.concatenate([np.ravel(v) for v in vals])
+    scale, linthresh = _resolve_scale(values, kwargs.get('color_scale', 'linear'))
     vmin = kwargs.get('vmin', np.min(values))
     vmax = kwargs.get('vmax', np.max(values))
-    return colors.Normalize(vmin=vmin, vmax=vmax), vmin, vmax
+    return _make_norm(scale, vmin, vmax, kwargs.get('linthresh', linthresh)), vmin, vmax
 
 
-def _shared_levels(levels, vmin, vmax, color_scale='linear'):
+_AUTO_BINS = 32     # color_scale='auto': the scale that spreads the values most evenly over this many colors is chosen, ...
+_AUTO_GAIN = 1.2    # ... but only if it is this much better (entropy) than the linear one
+
+
+def _make_norm(scale, vmin, vmax, linthresh):
+    if scale == 'log':
+        return colors.LogNorm(vmin, vmax)
+    if scale == 'symlog':
+        return colors.SymLogNorm(linthresh, vmin=vmin, vmax=vmax)
+    return colors.Normalize(vmin, vmax)
+
+
+def _resolve_scale(values, scale):
     """
-    Contour levels for all patches. A number of levels is turned into explicit levels between vmin and vmax,
-    otherwise matplotlib would choose them from the values of every patch separately, and the bands would not
-    line up at the patch interfaces. Explicit levels are returned as they are.
+    The scale ('linear', 'log' or 'symlog') and linthresh for color_scale and the values of one plot.
+    'linear' (or 'uniform'): linear.    'symlog': symlog.
+    'log': log, but symlog (with a warning) if there are values <= 0, which a log scale cannot show.
+    'auto': the best of linear and log (all values > 0) or symlog (otherwise), judged by how evenly the values use the colors:
+            the entropy of their histogram after the norm. Linear is kept unless another scale is clearly better.
+    linthresh, the linear range around 0 of symlog, is the median of the nonzero |values|.
+    """
+    if scale not in ('auto', 'linear', 'uniform', 'log', 'symlog'):
+        raise ValueError(f"color_scale must be 'auto', 'linear' ('uniform'), 'log' or 'symlog', got {scale!r}.")
+    vmin, vmax = np.min(values), np.max(values)
+    nonzero    = np.abs(values[values != 0])
+    linthresh  = np.median(nonzero) if nonzero.size else 1.
+    positive   = vmin > 0
+
+    if scale == 'log' and not positive:
+        warnings.warn("color_scale='log' cannot show values <= 0, 'symlog' is used instead.")
+        scale = 'symlog'
+    if scale == 'auto':
+        scale = 'linear'
+        if vmax > vmin:
+            def entropy(s):
+                u = np.clip(_make_norm(s, vmin, vmax, linthresh)(values), 0, 1)
+                p = np.histogram(u, bins=_AUTO_BINS, range=(0, 1))[0] / u.size
+                return -np.sum(p[p > 0] * np.log2(p[p > 0]))
+            other = 'log' if positive else 'symlog'
+            if entropy(other) > _AUTO_GAIN * entropy('linear'):
+                scale = other
+    return ('linear' if scale == 'uniform' else scale), linthresh
+
+
+def _shared_levels(levels, norm):
+    """
+    Contour levels for all patches. A number of levels is turned into explicit levels, equally spaced in the norm
+    (so linear, logarithmic or symlog spaced), otherwise matplotlib would choose them from the values of every patch
+    separately, and the bands would not line up at the patch interfaces. Explicit levels are returned as they are.
     """
     if not np.isscalar(levels):
         return levels
-    if vmax <= vmin:
-        vmax = vmin + 1e-12     # levels must be increasing, even for a constant function
-    if color_scale == 'log':
-        return np.geomspace(vmin, vmax, levels + 1)
-    return np.linspace(vmin, vmax, levels + 1)
+    if norm.vmax <= norm.vmin:
+        return np.linspace(norm.vmin, norm.vmin + 1e-12, levels + 1)    # levels must be increasing, even for a constant function
+    out = norm.inverse(np.linspace(0, 1, levels + 1))
+    out[[0, -1]] = norm.vmin, norm.vmax                                 # no rounding at the ends, the extreme values must be inside
+    return out
 
 # ------------------------------------------------------------------------------
 
@@ -1031,7 +1088,9 @@ def fill_axes(ax, xx, yy, vals,
         Extra settings. Currently implemented:
         title_size, 
         save_vals, index, 
-        vmin, vmax, color_scale ('linear' or 'log'),
+        vmin, vmax,
+        color_scale ('linear' (default) or 'uniform', 'log', 'symlog', 'auto': the best of linear and log or symlog for the values,
+                     'log' with values <= 0 gives 'symlog'), linthresh (linear range around 0 of 'symlog', default: median of the nonzero |values|),
         contourf_levels, contourf_zorder, contourf_extend,
         spline_grid_color, spline_grid_linewidth, 
         patch_boundaries_color, patch_boundaries_linewidth, 
@@ -1071,9 +1130,8 @@ def fill_axes(ax, xx, yy, vals,
 
     if plot_type == 'contourf':
         cnorm, vmin, vmax = _color_norm(vals, kwargs)
-        color_scale       = kwargs.get('color_scale', 'linear')
 
-        contourf_levels            = _shared_levels(kwargs.get('contourf_levels', 50), vmin, vmax, color_scale)
+        contourf_levels            = _shared_levels(kwargs.get('contourf_levels', 50), cnorm)
         contourf_zorder            = kwargs.get('contourf_zorder', -10)
         contourf_extend            = kwargs.get('contourf_extend', 'neither')
         spline_grid_color          = kwargs.get('spline_grid_color', 'k')
@@ -1083,7 +1141,7 @@ def fill_axes(ax, xx, yy, vals,
 
         contour = kwargs.get('contour', False)
         if contour:
-            contour_levels = _shared_levels(kwargs.get('contour_levels', 10), vmin, vmax, color_scale)
+            contour_levels = _shared_levels(kwargs.get('contour_levels', 10), cnorm)
             contour_zorder = kwargs.get('contour_zorder', contourf_zorder+1)
             contour_cmap   = kwargs.get('contour_cmap', None)
             contour_colors = kwargs.get('contour_colors', 'k')
@@ -1139,7 +1197,6 @@ def fill_axes(ax, xx, yy, vals,
         # Both then use the same norm (over all patches), otherwise nothing is color-mapped (cnorm = None).
         vf_color    = kwargs.get('vf_color', 'k')
         contourf    = kwargs.get('contourf', False)
-        color_scale = kwargs.get('color_scale', 'linear')
         if vf_color == 'magnitude' or contourf:
             cnorm, vmin, vmax = _color_norm(abs_vals, kwargs)
         else:
@@ -1174,7 +1231,7 @@ def fill_axes(ax, xx, yy, vals,
                 ax.quiver(*arrows, color=vf_color, scale=scale, width=vector_width)
 
             if contourf:
-                contourf_levels = _shared_levels(kwargs.get('contourf_levels', 50), vmin, vmax, color_scale)
+                contourf_levels = _shared_levels(kwargs.get('contourf_levels', 50), cnorm)
                 contourf_zorder = kwargs.get('contourf_zorder', -10)
                 contourf_extend = kwargs.get('contourf_extend', 'neither')
 
@@ -1213,5 +1270,8 @@ def fill_axes(ax, xx, yy, vals,
     aspect_default = 'equal' if plot_type in ('contourf', 'vector_field') else 'auto'
     aspect = kwargs.get('aspect', aspect_default)
     ax.set_aspect(aspect)
+
+    if kwargs.get('logical_layout') and plot_type != 'surface_plot':
+        _mark_logical_patches(ax, kwargs['logical_layout'])
 
     return ax

@@ -16,8 +16,8 @@ import h5py
 from sympde.topology import Square
 
 
-def _load_local(name):
-    path = ROOT / "psydac" / "fem" / f"{name}.py"
+def _load_local(name, folder=("psydac", "fem")):
+    path = ROOT.joinpath(*folder) / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -89,11 +89,25 @@ if input("check png format and string as input: ") == "y":
 #* logical=True => take logical domain, not physical; also "logical" components
 if input("check logical domain: ") == "y":
     plot_2d_time(data, "zz_logical.gif", domain=domain, fields=("E", "B"),
-                 titles=("E", "B"), components=True, logical=True, fps=50)
-    plot_2d_time(data, "zz_logical_pngs", format="png", domain=domain, fields=("E", "B"),
-                 titles=("E", "B"), components=True, logical=True)
+                 titles=("E", "B"), components=True, logical=True,  fps=50)
+    plot_2d_time(data, "zz_logical-nonlogical.gif", domain=domain, fields=("E", "B"),
+                 titles=("E", "B"), components=True, logical=False, fps=50)
 
-#! symlog
+#* logical=True with multiple patches: the patches are placed next to each other along eta1, with their own ticks and end lines
+# There is no multipatch simulation file, so the frames are 10 random (E, B) pairs on 3 patches (see multipatch_fields_tbd.py)
+if input("check logical domain with multiple patches: ") == "y":
+    frames = _load_local("multipatch_fields_tbd", folder=()).random_multipatch_fields(n_frames=10)
+    plot_2d_time(frames, "zz_logical_multipatch.gif", titles=("E", "B"), components=True,
+                 plot_patch_boundaries=True, logical=True, fps=5)
+    plot_2d_time(frames, "zz_logical_multipatch-nonlogical.gif", titles=("E", "B"), components=True,
+                 plot_patch_boundaries=True, logical=False, fps=5)
+
+#* color_scale: 'auto' | 'linear' ('uniform') | 'log' | 'symlog'; for every plot, decided once from the values of all frames (the scale never changes)
+if input("check color_scale: ") == "y":
+    for scale in ("auto", "symlog", "linear"):
+        plot_2d_time(data, f"zz_color_scale_{scale}.gif", domain=domain, fields=("E", "B"),
+                     titles=("E", "B"), components=True, color_scale=scale, fps=50)
+
 #! take coefficient-file + femspace or coefficient-file + domain-yml + mapping-file
     # coeefs.h5 + FemSpace  //  coeefs.h5 + geometry.h5 + mapping.yml
 #! same_scale_for_all inside the dicts, to have same for components, or for all all

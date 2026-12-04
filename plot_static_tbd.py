@@ -1,5 +1,5 @@
 # Test of the static plots (plot_2d) with one snapshot of psydac/fem/generate_plot_data_13Okt/field_info.h5.
-# Saves one PNG per case in zz_static_plots/ (nothing is shown). Run from anywhere: python plot_static_tbd.py
+# The cases are in groups, each group asks before it is run and shows its plots. Run from anywhere: python plot_static_tbd.py
 import importlib.util
 import sys
 from pathlib import Path
@@ -17,8 +17,8 @@ from sympde.topology import Square
 from psydac.api.postprocessing import PostProcessManager
 
 
-def _load_local(name):
-    path = ROOT / "psydac" / "fem" / f"{name}.py"
+def _load_local(name, folder=("psydac", "fem")):
+    path = ROOT.joinpath(*folder) / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -79,10 +79,11 @@ B_vals = pu.get_grid_vals(B, etas, list(mappings.values()))
 
 
 
-pu.plot_2d(
-    (E, B), titles=("E", "B"),
-    components=True, magnitude=True, show_plot=True
-)
+if input("check titles, magnitude and components: ") == "y":
+    pu.plot_2d(
+        (E, B), titles=("E", "B"),
+        components=True, magnitude=True, show_plot=True
+    )
 
 # pu.plot_2d(
 #     {
@@ -94,47 +95,43 @@ pu.plot_2d(
 
 
 
-pu.plot_2d(
-    (E, B), titles=("magnitude of E", "comp1 of E", "comp2 of E", "B"),
-    components=True, magnitude=True, show_plot=True
-)
+if input("check more titles than functions: ") == "y":
+    pu.plot_2d(
+        (E, B), titles=("magnitude of E", "comp1 of E", "comp2 of E", "B"),
+        components=True, magnitude=True, show_plot=True
+    )
 
 
 
 #* logical=True => plot over the logical domain (eta1, eta2) instead of the physical one
-# raw values, no push-forward: E gives its logical components, B is not divided by det(J)
-pu.plot_2d((E, B), titles=("E", "B"), components=True, logical=True, show_plot=True)
+if input("check logical domain: ") == "y":
+    # raw values, no push-forward: E gives its logical components, B is not divided by det(J)
+    pu.plot_2d((E, B), titles=("E", "B"), components=True, logical=True, show_plot=True)
 
-# per function: E logical, B physical; the lines are drawn over the matching domain
-pu.plot_2d(({"fem_field": E, "logical": True}, B), titles=("E", "B"), components=True,
-           plot_patch_boundaries=True, show_plot=True)
+    # per function: E logical, B physical; the lines are drawn over the matching domain
+    pu.plot_2d(({"fem_field": E, "logical": True}, B), titles=("E", "B"), components=True,
+               plot_patch_boundaries=True, show_plot=True)
 
 
-#* logical=True with multiple patches: patches with the same logical domain (here 3 unit squares)
-# are placed next to each other along eta1 (with a gap); disjoint logical domains stay where they are
-import numpy as np
-from sympde.topology import Domain, Mapping, Derham
-from psydac.api.discretization import discretize
-from psydac.fem.basic import FemField
+#* logical=True with multiple patches: the patches are placed next to each other along eta1, with their own ticks and end lines
+if input("check logical domain with multiple patches: ") == "y":
+    # no multipatch simulation file exists, so E and B have random coefficients (see multipatch_fields_tbd.py)
+    E_mp, B_mp = _load_local("multipatch_fields_tbd", folder=()).random_multipatch_fields()[0]
+    pu.plot_2d((E_mp, B_mp), titles=("E", "B"), components=True, plot_patch_boundaries=True, show_plot=True)                 # physical
+    pu.plot_2d((E_mp, B_mp), titles=("E", "B"), components=True, plot_patch_boundaries=True, logical=True, show_plot=True)   # logical
 
-class Rot(Mapping):
-    _expressions = {'x': 'x1*cos(t) - x2*sin(t) + a', 'y': 'x1*sin(t) + x2*cos(t) + b'}
-    _ldim = 2; _pdim = 2
 
-patches = [Rot(f'R{k}', a=float(k), b=0., t=0.3*k)(Square(f'S{k}', bounds1=(0, 1), bounds2=(0, 1))) for k in range(3)]
-mp_domain = Domain.join(patches, [((0,0,1),(1,0,-1)), ((1,0,1),(2,0,-1))], 'row')
-mp_derham_h = discretize(Derham(mp_domain, sequence=['h1', 'hcurl', 'l2']), discretize(mp_domain, ncells=[6, 6]), degree=[3, 3])
 
-rng = np.random.default_rng(1)
-def random_field(Vh):       # random coefficients are enough to see the layout
-    f = FemField(Vh)
-    for c in (f.coeffs.blocks if hasattr(f.coeffs, 'blocks') else [f.coeffs]):
-        for cc in (c.blocks if hasattr(c, 'blocks') else [c]):
-            cc._data[...] = rng.standard_normal(cc._data.shape)
-    return f
+#* color_scale: 'auto' | 'linear' ('uniform') | 'log' | 'symlog'; auto chooses linear, log (all values > 0) or symlog by how evenly the values use the colors
+if input("check color_scale: ") == "y":
+    for scale in ("auto", "linear", "log", "symlog"):   # 'log' warns and uses 'symlog', because E and B have values <= 0
+        pu.plot_2d((E, B), titles=(f"{scale}: E", f"{scale}: B"), components=True, color_scale=scale, show_plot=True)
 
-E_mp, B_mp = random_field(mp_derham_h.spaces[1]), random_field(mp_derham_h.spaces[2])
-pu.plot_2d((E_mp, B_mp), titles=("E", "B"), components=True, plot_patch_boundaries=True, show_plot=True)                 # physical
-pu.plot_2d((E_mp, B_mp), titles=("E", "B"), components=True, plot_patch_boundaries=True, logical=True, show_plot=True)   # logical
+    # linthresh: linear range around 0 of symlog (default: median of the nonzero |values|)
+    pu.plot_2d(B, titles="B, symlog, linthresh=1", color_scale="symlog", linthresh=1, show_plot=True)
+
+    # the scale also applies to the contour lines and the colored vector field
+    pu.plot_2d(B, color_scale="symlog", contour=True, show_plot=True)
+    pu.plot_2d(E, plot_type="vector_field", vf_color="magnitude", contourf=True, color_scale="auto", show_plot=True)
 
 
